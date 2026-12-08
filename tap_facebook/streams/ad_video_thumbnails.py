@@ -18,7 +18,7 @@ from tap_facebook.client import FacebookStream
 from tap_facebook.streams.ad_videos import AdVideos
 
 if t.TYPE_CHECKING:
-    import requests
+    from singer_sdk.helpers.types import Context
 
 
 class AdVideoThumbnails(FacebookStream):
@@ -57,18 +57,27 @@ class AdVideoThumbnails(FacebookStream):
     ).to_dict()
 
     def get_url(self, context: dict | None) -> str:
+        # The multi-ID ``GET /?ids=...`` root request was removed in Graph API v26.0,
+        # so thumbnails are requested per video via the ``/{video_id}/thumbnails`` edge.
         version = self.config["api_version"]
-        video_ids = ",".join(context["video_ids"])
-        return f"https://graph.facebook.com/{version}/?ids={video_ids}&fields=thumbnails{{{','.join(self.columns)}}}"
+        return f"https://graph.facebook.com/{version}/{context['video_id']}/thumbnails"
 
-    def parse_response(self, response: requests.response):  # noqa: ANN201
-        """Transform the API response into records and attach video_id."""
-        data = response.json()  # parse JSON
+    def get_url_params(
+        self,
+        context: Context | None,
+        next_page_token: t.Any | None,  # noqa: ANN401
+    ) -> dict[str, t.Any]:
+        params = super().get_url_params(context, next_page_token)
+        params["fields"] = ",".join(self.columns)
+        return params
 
-        for video_id, video_data in data.items():
-            for thumb in video_data.get("thumbnails", {}).get("data", []):
-                thumb["video_id"] = video_id
-                yield thumb
+    def get_records(self, context: Context | None) -> t.Iterable[dict]:
+        """Request thumbnails for each video in the parent's batch of video IDs."""
+        for video_id in context["video_ids"]:
+            video_context = {**context, "video_id": video_id}
+            for record in super().get_records(video_context):
+                record["video_id"] = video_id
+                yield record
 
     def backoff_max_tries(self) -> int:
         """The number of attempts before giving up when retrying requests.
